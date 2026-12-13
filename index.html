@@ -201,7 +201,7 @@ async function omBatch(pts,vars,progress){
     const q=new URLSearchParams(Object.assign({latitude:ch.map(p=>p.lat).join(','),longitude:ch.map(p=>p.lon).join(',')},ch[0].el!=null?{elevation:ch.map(p=>p.el).join(',')}:{},vars,{past_days:PAST,forecast_days:FUT,timezone:'Europe/Vienna'}));
     await omGate(ch.length,progress);
     let r,tries=0;
-    while(true){try{r=await fetch('https://api.open-meteo.com/v1/forecast?'+q)}catch(e){if(tries++>4)throw e;progress&&progress('Connection hiccup, retrying…');await sleep(8000);continue}if(r.status!==429||tries++>4)break;progress&&progress('Open-Meteo is busy, waiting 30 s…');await sleep(30000)}
+    while(true){try{r=await fetch('https://api.open-meteo.com/v1/forecast?'+q)}catch(e){if(tries++>4)throw e;progress&&progress('Connection hiccup, retrying…');await sleep(8000);continue}if((r.status!==429&&r.status<500)||tries++>4)break;progress&&progress('Open-Meteo is busy, waiting 30 s…');await sleep(30000)}
     if(!r.ok)throw new Error('Open-Meteo '+r.status);
     let j=await r.json();if(!Array.isArray(j))j=[j];out.push(...j);
     progress&&progress(null,ch.length);
@@ -211,12 +211,12 @@ async function omBatch(pts,vars,progress){
 }
 const noon=h=>[...Array(ND)].map((_,d)=>{const v=h[d*24+12];return v==null?null:Math.round(v*100)});
 async function loadWx(SPOTS,progress){
-  const main=await omBatch(SPOTS.map(s=>({lat:s.lat,lon:s.lon,el:midEl(s)})),{daily:'snowfall_sum,sunshine_duration,daylight_duration,temperature_2m_max,wind_gusts_10m_max',hourly:'snow_depth'},progress);
+  const main=await omBatch(SPOTS.map(s=>({lat:s.lat,lon:s.lon,el:midEl(s)})),{daily:'snowfall_sum,sunshine_duration,daylight_duration,temperature_2m_max,temperature_2m_min,wind_gusts_10m_max',hourly:'snow_depth,freezing_level_height'},progress);
   const T=SPOTS.filter(s=>isTour(s)&&s.src!=='stg');
   const top=await omBatch(T.map(s=>({lat:s.lat,lon:s.lon,el:s.summit||s.top})),{daily:'wind_gusts_10m_max'},progress);
   const bot=await omBatch(T.map(s=>({lat:s.lat,lon:s.lon,el:s.start||s.base})),{hourly:'snow_depth'},progress);
   const wx={};
-  SPOTS.forEach((s,i)=>{const w=main[i],d=w.daily;wx[s.id]={sf:d.snowfall_sum.map(v=>rnd(v,10)),sun:d.sunshine_duration.map(v=>rnd(v/3600,10)),day:d.daylight_duration.map(v=>rnd(v/3600,10)),tx:d.temperature_2m_max.map(v=>rnd(v,10)),g:d.wind_gusts_10m_max.map(v=>rnd(v)),sd:noon(w.hourly.snow_depth)}});
+  SPOTS.forEach((s,i)=>{const w=main[i],d=w.daily;wx[s.id]={sf:d.snowfall_sum.map(v=>rnd(v,10)),sun:d.sunshine_duration.map(v=>rnd(v/3600,10)),day:d.daylight_duration.map(v=>rnd(v/3600,10)),tx:d.temperature_2m_max.map(v=>rnd(v,10)),tn:d.temperature_2m_min.map(v=>rnd(v,10)),fl:[...Array(ND)].map((_,k)=>{const v=w.hourly.freezing_level_height[k*24+13];return v==null?null:Math.round(v/10)*10}),g:d.wind_gusts_10m_max.map(v=>rnd(v)),sd:noon(w.hourly.snow_depth)}});
   T.forEach((s,i)=>{wx[s.id].gs=top[i].daily.wind_gusts_10m_max.map(v=>rnd(v));wx[s.id].sd0=noon(bot[i].hourly.snow_depth)});
   SPOTS.forEach(s=>{if(isTour(s)&&s.src==='stg'){const w=wx[s.id];w.gs=w.g.map(v=>v==null?null:Math.round(v*1.2));w.sd0=null}});
   return {dates:main[0].daily.time,wx};
@@ -302,16 +302,16 @@ const LVI={low:1,moderate:2,considerable:3,high:4,very_high:5};
 const DIFN=['','easy','moderate','difficult','expert'];
 const ASP=['N','NE','E','SE','S','SW','W','NW'];
 const F={q:'',c:'',b:false};
-const COLS=[['name','Spot',''],['drive','Drive','n'],['fresh','Fresh snow','n'],['depth','Model depth','n hide-s'],['meas','Measured snow','n hide-s'],['sun','Sun hours','n hide-s'],['danger','Danger','c'],['terrain','Terrain','n hide-s sc'],['powder','Pow score','n hide-s sc'],['sunsc','Sun score','n hide-s sc'],['score','Overall','n sc ov']];
-const DEFDIR={name:1,drive:1,danger:1};
+const COLS=[['name','Spot',''],['drive','Drive','n'],['fresh','Fresh snow','n'],['depth','Model depth','n hide-s'],['meas','Measured snow','n hide-s'],['sun','Sun hours','n hide-s'],['temp','Temp valley / top','n hide-s'],['danger','Danger','c'],['terrain','Terrain','n hide-s sc'],['powder','Pow score','n hide-s sc'],['sunsc','Sun score','n hide-s sc'],['score','Overall','n sc ov']];
+const DEFDIR={name:1,drive:1,danger:1,temp:1};
 const st={dir:-1,cat:'all',day:PAST,drive:8,sw:30,risk:'c',diff:4,sort:'score',open:null,D:null,ov:'fresh',limit:60};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sum=a=>a.reduce((x,y)=>x+(y||0),0);
 const r0=x=>x==null||isNaN(x)?'–':Math.round(x);
-try{const s=JSON.parse(localStorage.getItem('gpf2')||'{}');for(const k of ['cat','drive','diff','sort','dir','ov','stnOn'])if(s[k]!=null)st[k]=s[k]}catch(e){}
+try{const s=JSON.parse(localStorage.getItem('gpf2')||'{}');for(const k of ['cat','drive','diff','sort','dir','ov','stnOn','dots'])if(s[k]!=null)st[k]=s[k]}catch(e){}
 st.sw=30;st.risk='c';
-const save=()=>{try{localStorage.setItem('gpf2',JSON.stringify({cat:st.cat,drive:st.drive,sw:st.sw,risk:st.risk,diff:st.diff,sort:st.sort,dir:st.dir,ov:st.ov,stnOn:st.stnOn}))}catch(e){}};
+const save=()=>{try{localStorage.setItem('gpf2',JSON.stringify({cat:st.cat,drive:st.drive,sw:st.sw,risk:st.risk,diff:st.diff,sort:st.sort,dir:st.dir,ov:st.ov,stnOn:st.stnOn,dots:st.dots}))}catch(e){}};
 const elv=b=>b==null?null:b==='treeline'?1800:+b;
 function bulFor(av,rid){if(!av)return null;let r=rid;while(r){if(av.bul[r]!=null)return av.list[av.bul[r]];const i=r.lastIndexOf('-');if(i<3)break;r=r.slice(0,i)}return null}
 function overlap(lo,hi,a,b){return (lo==null||lo<b)&&(hi==null||hi>a)}
@@ -385,6 +385,9 @@ function modesFor(s){let c=st.cat;if(F.q&&F.q.trim()&&!(c==='all'||s.cats.includ
 function calc(s){let best=null;for(const m of modesFor(s)){const e=evalSpot(s,m);if(e&&(!best||e.score>best.score))best=e}return best}
 const fmtT=t=>{if(!t)return'';const d=new Date(t),n=new Date(),tm=d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});const dd=Math.round((new Date(d.toDateString())-new Date(n.toDateString()))/864e5);return dd===0?'today '+tm:dd===1?'tomorrow '+tm:dd===-1?'yesterday '+tm:d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'})+' '+tm};
 const bulTime=b=>b&&b.pt?`${esc(b.p||'Bulletin')}: ${b.un?'updated':'issued'} ${fmtT(b.pt)}, next bulletin ${b.nu?fmtT(b.nu):'expected '+fmtT(b.vu)}`:'';
+const TEMPS=(s,D)=>{const w=st.D.wx[s.id];if(!w||w.tx[D]==null)return null;const m=midEl(s),lp=0.0065,f=z=>Math.round(w.tx[D]+lp*(m-z));const lo=s.start??s.base,hi=s.summit??s.top;return{lo,hi,tl:f(lo),th:f(hi),nl:w.tn&&w.tn[D]!=null?Math.round(w.tn[D]+lp*(m-hi)):null,fl:w.fl?w.fl[D]:null}};
+const tmpH=(s,D)=>{const t=TEMPS(s,D);return t?`${t.tl}° / ${t.th}°`:'<span class="muted">–</span>'};
+const snowQ=t=>!t||t.fl==null?'':t.fl<=t.lo?'freezing level below the valley, so cold dry snow all the way down':t.fl>=t.hi?'freezing level above the top, so expect wet, heavy snow everywhere':'dry snow above it, softer or wet snow below';
 const NRM=t=>(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ß/g,'ss').replace(/[^a-z0-9]+/g,' ').trim();
 const regMax=(c,s)=>{const a=st.D.av[st.D.dates[st.day]];return a?a.ratings[s.region]:null};
 const TDA={increasing:'↗',decreasing:'↘',steady:'→'},TDN={increasing:'rising',decreasing:'falling',steady:'steady'};
@@ -418,9 +421,9 @@ function render(){
   const hit=s=>{if(!s._sk)s._sk=NRM([s.name,s.id,s.aspect||'',s.bf||'',...(s.stg||[]).flatMap(r=>[r[1],r[2]])].join(' '));return fq.split(' ').every(w=>s._sk.includes(w))};
   const vis=rowsAll.filter(x=>(fq?hit(x.s):(st.cat==='all'||x.s.cats.includes(st.cat==='piste'?'resort':st.cat))&&DRV(x.s)<=st.drive&&(x.c.mode!=='tour'||st.diff>=4||(x.s.diff||2)<=st.diff))&&(!F.c||x.s.country===F.c)&&(!F.b||x.c.bb));
   if(!COLS.some(c=>c[0]===st.sort))st.sort='score';
-  const val={name:x=>x.s.name,drive:x=>DRV(x.s),fresh:x=>x.c.fresh,depth:x=>st.D.wx[x.s.id].sd[st.day]??-1,meas:x=>{const t=stationFor(x.s);return t?t.hs:-1},sun:x=>x.c.sun,danger:x=>x.c.known?x.c.lv:9,terrain:x=>x.c.mode==='piste'?x.s.top:x.c.q,powder:x=>x.c.powder,sunsc:x=>x.c.sunsc,score:x=>x.c.score}[st.sort];
+  const val={name:x=>x.s.name,drive:x=>DRV(x.s),fresh:x=>x.c.fresh,depth:x=>st.D.wx[x.s.id].sd[st.day]??-1,meas:x=>{const t=stationFor(x.s);return t?t.hs:-1},sun:x=>x.c.sun,temp:x=>{const t=TEMPS(x.s,st.day);return t?t.th:99},danger:x=>x.c.known?x.c.lv:9,terrain:x=>x.c.mode==='piste'?x.s.top:x.c.q,powder:x=>x.c.powder,sunsc:x=>x.c.sunsc,score:x=>x.c.score}[st.sort];
   vis.sort((a,b)=>{const p=val(a),q=val(b);const r=typeof p==='string'?p.localeCompare(q):p-q;return r*st.dir||b.c.score-a.c.score});
-  $('thg').innerHTML='<th colspan="2"></th><th colspan="5" class="grp">Conditions</th><th colspan="4" class="grp sc">Scores</th>';
+  $('thg').innerHTML='<th colspan="2"></th><th colspan="6" class="grp">Conditions</th><th colspan="4" class="grp sc">Scores</th>';
   $('thr').innerHTML=COLS.map(([k,n,c])=>`<th class="${c}"${st.sort===k?` aria-sort="${st.dir>0?'ascending':'descending'}"`:''}><button type="button" data-sort="${k}">${st.cat==='piste'&&k==='powder'?'Snow score':st.cat==='piste'&&k==='terrain'?'Top':st.cat==='piste'&&k==='danger'?'Off-piste danger':n}${st.sort===k?(st.dir>0?' ▲':' ▼'):''}</button></th>`).join('');
   const top=[...vis].sort((a,b)=>b.c.score-a.c.score);
   const picks=st.cat==='all'?[top.find(x=>x.c.mode==='resort'),top.find(x=>x.c.mode==='tour'&&x.s.cats.includes('backcountry')),top.find(x=>x.c.mode==='tour'&&x.s.cats.includes('touring'))].filter((x,i,a)=>x&&a.indexOf(x)===i):top.slice(0,3);
@@ -430,10 +433,11 @@ function render(){
    <div class="big"><div><b>${flakesH(c.powder)}</b><span>${c.mode==='piste'?'snow':'powder'}</span></div><div><b>${sunsH(c.sunsc)}</b><span>sun</span></div>${c.mode==='piste'?`<div><b>${s.top} m</b><span>top</span></div>`:`<div><b>${c.q}/5</b><span>terrain</span></div>`}<div><b>${starsH(c.score,true)}</b><span>overall</span></div></div>
    <div class="cl">${c.bb?'<span class="flag">Bluebird powder</span> ':''}<span class="muted">${esc(s.aspect||(s.stg?s.stg.length+' Skitourenguru routes':''))}</span></div>
    
-   <div class="muted cl">${c.mode==='piste'?`Gusts ${r0(c.gust)} km/h, max ${r0(c.tmax)} °C, ${r0(c.next)} cm new snow in the next 48 h.`:bulTime(c.b)||'No bulletin for this day yet. Bulletins are issued around 17:00 the day before.'}</div><div class="muted cl">${c.mode==='piste'?`<b>Outside the secured pistes:</b> ${c.known?`level ${c.lv} ${esc(LVN[c.lv])}`:'no rating yet'}${c.probs.length?', '+c.probs.map(p=>esc(PROB[p.t]||p.t)).join(', '):''}. Not used in the piste score.`:c.probs.length?`Problems: ${c.probs.map(p=>esc(PROB[p.t]||p.t)+(c.mode==='tour'?(p.hits?' (hits this tour)':' (not on this tour)'):'')).join(', ')}`:'No avalanche problems listed.'}</div><button type="button" data-go="${esc(s.id)}">Show breakdown</button></article>`}).join('')||'<p class="muted">No spot matches these filters.</p>';
+   <div class="muted cl tl">${(()=>{const t=TEMPS(s,st.day);const tr=c.mode==='tour';return t?`🌡 ${tr?'Start':'Valley'} ${t.tl} °C (${t.lo} m) · ${tr?'summit':'top'} ${t.th} °C (${t.hi} m)${t.fl!=null?` · freezing level ${t.fl} m`:''}`:''})()}</div>
+   <div class="muted cl">${c.mode==='piste'?`Gusts ${r0(c.gust)} km/h, ${r0(c.next)} cm new snow in the next 48 h.`:bulTime(c.b)||'No bulletin for this day yet. Bulletins are issued around 17:00 the day before.'}</div><div class="muted cl">${c.mode==='piste'?`<b>Outside the secured pistes:</b> ${c.known?`level ${c.lv} ${esc(LVN[c.lv])}`:'no rating yet'}${c.probs.length?', '+c.probs.map(p=>esc(PROB[p.t]||p.t)).join(', '):''}. Not used in the piste score.`:c.probs.length?`Problems: ${c.probs.map(p=>esc(PROB[p.t]||p.t)+(c.mode==='tour'?(p.hits?' (hits this tour)':' (not on this tour)'):'')).join(', ')}`:'No avalanche problems listed.'}</div><button type="button" data-go="${esc(s.id)}">Show breakdown</button></article>`}).join('')||'<p class="muted">No spot matches these filters.</p>';
   const shown=vis.slice(0,st.limit);const topS=Math.max(1,...vis.map(x=>x.c.score));
-  $('tbl').tBodies[0].innerHTML=shown.map(x=>{const c=x.c,s=x.s;let h=`<tr class="row" data-id="${esc(s.id)}" tabindex="0" aria-expanded="${st.open===s.id}"><td><b>${esc(s.name)}</b>${c.bb?' <span class="flag">Bluebird</span>':''}<div class="cat">${tags(s)}${esc(s.country)} · ${c.lo}–${c.hi} m</div></td><td class="n">${DRV(s)} h</td><td class="n">${r0(c.fresh)} cm</td><td class="n hide-s">${r0(st.D.wx[s.id].sd[st.day])} cm</td><td class="n hide-s">${(()=>{const t=stationFor(s);return t?`${r0(t.hs)} cm`:'<span class="muted">–</span>'})()}</td><td class="n hide-s">${c.sun.toFixed(1)} h</td><td class="c">${lvBadge(c)}</td><td class="n hide-s sc">${c.mode==='piste'?s.top+' m':c.q+'/5'}</td><td class="n hide-s sc">${flakesH(c.powder)}</td><td class="n hide-s sc">${sunsH(c.sunsc)}</td><td class="n sc ov">${starsH(c.score)}</td></tr>`;
-    if(st.open===s.id)h+=`<tr class="det"><td colspan="11">${detail(x)}</td></tr>`;return h}).join('');
+  $('tbl').tBodies[0].innerHTML=shown.map(x=>{const c=x.c,s=x.s;let h=`<tr class="row" data-id="${esc(s.id)}" tabindex="0" aria-expanded="${st.open===s.id}"><td><b>${esc(s.name)}</b>${c.bb?' <span class="flag">Bluebird</span>':''}<div class="cat">${tags(s)}${esc(s.country)} · ${c.lo}–${c.hi} m</div></td><td class="n">${DRV(s)} h</td><td class="n">${r0(c.fresh)} cm</td><td class="n hide-s">${r0(st.D.wx[s.id].sd[st.day])} cm</td><td class="n hide-s">${(()=>{const t=stationFor(s);return t?`${r0(t.hs)} cm`:'<span class="muted">–</span>'})()}</td><td class="n hide-s">${c.sun.toFixed(1)} h</td><td class="n hide-s" title="Forecast daytime max at the valley/start and at the top">${tmpH(s,st.day)}</td><td class="c">${lvBadge(c)}</td><td class="n hide-s sc">${c.mode==='piste'?s.top+' m':c.q+'/5'}</td><td class="n hide-s sc">${flakesH(c.powder)}</td><td class="n hide-s sc">${sunsH(c.sunsc)}</td><td class="n sc ov">${starsH(c.score)}</td></tr>`;
+    if(st.open===s.id)h+=`<tr class="det"><td colspan="12">${detail(x)}</td></tr>`;return h}).join('');
   $('more').innerHTML=vis.length>shown.length?`<button type="button" id="showmore">Show all ${vis.length} spots</button>`:`<span class="muted">${vis.length} spot${vis.length===1?'':'s'} match these filters.</span>`;
   drawMap(vis);
 }
@@ -457,6 +461,7 @@ function detail(x){
   const links=[s.bf?`<a href="${esc(s.bf)}" target="_blank" rel="noopener">bergfex snow report</a>`:'',...(s.tours||[]).map(t=>`<a href="${esc(t.url)}" target="_blank" rel="noopener">Tour: ${esc(t.name)}</a>`),b?`<a href="${esc(bulURL(s.region,st.D.dates[st.day],b.w))}" target="_blank" rel="noopener">Bulletin for this region: ${esc(b.p||'avalanche service')}</a>`:'<a href="https://www.avalanches.org/" target="_blank" rel="noopener">EAWS avalanche map</a>',`<a href="https://www.openstreetmap.org/?mlat=${s.lat}&mlon=${s.lon}#map=13/${s.lat}/${s.lon}" target="_blank" rel="noopener">OpenStreetMap</a>`].filter(Boolean).join(' · ');
   const tourInfo=s.cats.some(k=>k!=='resort')?`<p>Tour: ${s.start??s.base}–${s.summit??s.top} m${s.vert?`, ${s.vert} m ascent`:''}${s.aspects?`, descent ${esc(s.aspects.join(' '))}`:''}${s.diff?`, ${DIFN[s.diff]}`:''}.${c.safeAsp&&c.safeAsp.length&&c.mode==='tour'?` Aspects without a listed problem today: <b>${esc(c.safeAsp.join(' '))}</b>.`:''}</p>`:'';
   return `${tourLinks(s)?`<p class="tl"><b>Tours:</b> ${tourLinks(s)}</p>`:''}<div class="fx">${rows.join('')}</div>${tourInfo}${stgList(s)}
+   ${(()=>{const t=TEMPS(s,st.day);return t?`<p><b>Temperatures:</b> daytime max ${t.tl} °C in the valley (${t.lo} m) and ${t.th} °C at the top (${t.hi} m)${t.nl!=null?`, night low at the top ${t.nl} °C`:''}${t.fl!=null?`. Freezing level about ${t.fl} m, ${snowQ(t)}`:''}. <span class="muted">Estimated from the mid-mountain forecast; valley inversions are not shown.</span></p>`:''})()}
    ${(()=>{const t=stationFor(s);return `<p><b>Measured now:</b> ${t?stnLine(t)+(t.d?` (${esc(new Date(t.d).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))}, ${esc(t.op)})`:''):'no weather station with snow depth within 20 km.'}</p>`})()}
    ${(()=>{const I=incFor(s);return I.length?`<p><b>Recorded avalanches within 15 km, last 30 days (LWD Tirol):</b></p><ul>${I.map(i=>`<li>${esc(new Date(i.t).toLocaleDateString('en-GB',{day:'numeric',month:'short'}))} ${esc(i.loc)}: ${esc(i.sz)} ${esc(i.typ)}, ${esc(i.asp)} ${i.el?i.el+' m':''}, ${esc(PROB[i.pr]||i.pr)}, trigger ${esc(i.tr)}${i.inv==='Yes'?', people involved':''}</li>`).join('')}</ul>`:''})()}
    <p><b>Avalanche bulletin (${esc(s.region)}):</b> ${dr||'no bulletin text for this region/day'}.${c.b&&c.b.td?` <b>Trend: ${esc(TDN[c.b.td]||c.b.td)}</b>${c.b.tdh?' – '+esc(c.b.tdh.replace(/[.!\s]+$/,'')):''}.`:''}${c.carry?` <b>No rating for this day yet; showing the latest bulletin (${esc(c.carry)}).</b>`:''}${c.b&&c.b.pt?` <i>${bulTime(c.b)}.</i>`:' Bulletins are issued around 17:00 the day before.'}${b&&b.hl?' '+esc(b.hl):''}</p>${pr?`<ul>${pr}</ul>`:''}
@@ -467,7 +472,7 @@ function detail(x){
 let RT=null,RTS={};
 let MAP=null,LAY=null,SNOW=null,SIMG=null,GRID=null,GRIDP=null;
 const OV={fresh:{t:'Fresh snow (3 days)',max:60},next:{t:'New snow next 48 h',max:60},depth:{t:'Total snow depth',max:150}};
-const ramp=[[0,[255,255,255,0]],[2,[190,225,255,0]],[5,[120,185,255,120]],[12,[40,120,235,170]],[25,[60,40,210,195]],[40,[150,20,190,210]],[60,[220,0,120,225]]];
+const ramp=[[0,[255,255,255,0]],[2,[190,225,255,0]],[5,[120,185,255,150]],[12,[40,120,235,195]],[25,[60,40,210,210]],[40,[150,20,190,210]],[60,[220,0,120,225]]];
 function colAt(v,max){if(v==null||isNaN(v))return[0,0,0,0];const x=v*60/max;for(let i=1;i<ramp.length;i++){if(x<=ramp[i][0]){const[a,ca]=ramp[i-1],[b,cb]=ramp[i],t=Math.max(0,(x-a)/(b-a));return ca.map((c,k)=>c+(cb[k]-c)*t)}}return ramp[ramp.length-1][1]}
 function legend(){if(!SNOW)return;const o=OV[st.ov]||OV.fresh;SNOW.querySelector('.ramp').style.background=`linear-gradient(90deg,${[0,3,6,12,25,40,60].map(x=>{const c=colAt(x*o.max/60,o.max);return `rgba(${c[0]|0},${c[1]|0},${c[2]|0},${Math.max(.05,c[3]/255).toFixed(2)})`}).join(',')})`;
   SNOW.querySelector('.mid').textContent=Math.round(o.max*25/60)+' cm';SNOW.querySelector('.mx').textContent=o.max+'+ cm'}
@@ -521,8 +526,8 @@ function initMap(){
   MAP.on('click',e=>{if(!PICK)return;PICK=false;$('map').style.cursor='';setOrig({n:'Map point',lat:+e.latlng.lat.toFixed(3),lon:+e.latlng.lng.toFixed(3)})});
   const sc=L.control({position:'bottomleft'});
   sc.onAdd=()=>{const d=L.DomUtil.create('div','snowctl');L.DomEvent.disableClickPropagation(d);L.DomEvent.disableScrollPropagation(d);
-    d.innerHTML=`<b>Snow overlay</b><select aria-label="Snow overlay"><option value="fresh">Fresh snow (3 days)</option><option value="next">New snow next 48 h</option><option value="depth">Total snow depth</option><option value="off">Off</option></select><div class="ramp"></div><div class="rl"><span>0</span><span class="mid"></span><span class="mx"></span></div><label style="display:flex;gap:6px;align-items:center;margin-top:4px"><input type="checkbox" class="stnck" checked> Measured snow depth at stations</label><div class="st"></div>`;
-    const sel=d.querySelector('select');sel.value=st.ov;sel.onchange=()=>{st.ov=sel.value;save();legend();drawSnow()};const ck=d.querySelector('.stnck');ck.checked=st.stnOn!==false;ck.onchange=()=>{st.stnOn=ck.checked;save();drawStations()};return d};
+    d.innerHTML=`<b>Snow overlay</b><select aria-label="Snow overlay"><option value="fresh">Fresh snow (3 days)</option><option value="next">New snow next 48 h</option><option value="depth">Total snow depth</option><option value="off">Off</option></select><div class="ramp"></div><div class="rl"><span>0</span><span class="mid"></span><span class="mx"></span></div><label style="display:flex;gap:6px;align-items:center;margin-top:4px"><input type="checkbox" class="stnck" checked> Measured snow depth at stations</label><label style="display:flex;gap:6px;align-items:center;margin-top:2px"><input type="checkbox" class="dotck" checked> Spot dots</label><div class="st"></div>`;
+    const sel=d.querySelector('select');sel.value=st.ov;sel.onchange=()=>{st.ov=sel.value;save();legend();lastDay=null;render()};const ck=d.querySelector('.stnck');ck.checked=st.stnOn!==false;ck.onchange=()=>{st.stnOn=ck.checked;save();drawStations()};const dk=d.querySelector('.dotck');dk.checked=st.dots!==false;dk.onchange=()=>{st.dots=dk.checked;save();render()};return d};
   sc.addTo(MAP);SNOW=sc.getContainer();legend();
   STL=L.layerGroup().addTo(MAP);LAY=L.layerGroup().addTo(MAP);RT=L.layerGroup().addTo(MAP);drawStations();
   MAP.on('popupopen',e=>{const bt=e.popup.getElement().querySelector('button[data-go]');if(bt)bt.onclick=()=>goTo(bt.dataset.go)});
@@ -535,8 +540,9 @@ function drawMap(vis){
   LAY.clearLayers();
   for(const i of (st.D.inc||[]))L.marker([i.lat,i.lon],{icon:L.divIcon({className:'',html:'<div style="font:700 16px Barlow;color:#000;text-shadow:0 0 3px #fff">✕</div>',iconSize:[14,14],iconAnchor:[7,9]})}).bindPopup(`<b>Avalanche ${esc(new Date(i.t).toLocaleDateString('en-GB',{day:'numeric',month:'short'}))}</b><br>${esc(i.loc)}<br>${esc(i.sz)} ${esc(i.typ)}, ${esc(i.asp)} ${i.el?i.el+' m':''}<br>${esc(PROB[i.pr]||i.pr)}, trigger ${esc(i.tr)}${i.inv==='Yes'?'<br>People involved':''}<br><span style="color:#566579">LWD Tirol incident report</span>`).addTo(LAY);
   const mx=Math.max(1,...vis.map(v=>v.c.score));
-  for(const v of [...vis].sort((a,b)=>a.c.score-b.c.score)){const s=v.s,c=v.c,t=c.score/mx;
-    const m=L.circleMarker([s.lat,s.lon],{radius:4+Math.min(12,c.fresh/4),color:c.bb?'#ff4f7b':'#0d2340',weight:c.bb?3:1,fillColor:`hsl(210,${Math.round(20+70*t)}%,${Math.round(85-55*t)}%)`,fillOpacity:.95});
+  const ovOn=st.ov!=='off';
+  if(st.dots!==false)for(const v of [...vis].sort((a,b)=>a.c.score-b.c.score)){const s=v.s,c=v.c,t=c.score/mx;
+    const m=L.circleMarker([s.lat,s.lon],{radius:ovOn?3+Math.min(7,c.fresh/6):4+Math.min(12,c.fresh/4),fillOpacity:ovOn?.75:.95,color:c.bb?'#ff4f7b':'#0d2340',weight:c.bb?3:1,fillColor:`hsl(210,${Math.round(20+70*t)}%,${Math.round(85-55*t)}%)`});
     m.bindTooltip(`${esc(s.name)}: ${r0(c.score)}`);
     m.bindPopup(`<b>${esc(s.name)}</b><br>${[...s.cats].sort((a,b)=>CORD.indexOf(a)-CORD.indexOf(b)).map(k=>CATN[k]).join(' + ')} · ${DRV(s)} h from ${esc(ORIG.n)}<br>${r0(c.fresh)} cm fresh · ${r0(c.depth)} cm depth · ${c.sun.toFixed(1)} h sun<br>Danger ${lvBadge(c)} · powder ${r0(c.powder)} · sun ${r0(c.sunsc)} · terrain ${c.q}/5${(()=>{const t=stationFor(s);return t?`<br>Measured: ${r0(t.hs)} cm, ${sgn(t.h24)} cm/24 h at ${esc(t.n)}`:''})()}<br>Overall <b>${r0(c.score)}</b> (${modeName(c)})${c.bb?'<br><span class="flag">Bluebird powder</span>':''}${tourLinks(s)?'<br>'+tourLinks(s):''}<br><button type="button" data-go="${esc(s.id)}">Show breakdown</button>`);
     m.addTo(LAY)}
