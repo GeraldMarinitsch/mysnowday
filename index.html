@@ -38,6 +38,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,su
 .tabs{display:flex;flex-wrap:wrap;gap:6px}
 .tab[aria-pressed=true]{background:#fff;color:var(--band)}
 .status{font-size:14px;color:var(--mute);margin:12px 0}
+.loadbox{border:1px solid var(--line,#d6dde6);border-left:4px solid #2c63a2;border-radius:10px;padding:12px 14px;margin:12px 0;background:light-dark(#f4f8fd,#13284a)}.loadbox p{margin:6px 0 0;font-size:13px}.lbh{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.lbh span{font-size:13px;color:var(--mute)}.bar{height:8px;border-radius:4px;background:light-dark(#dde6f2,#24395c);margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#2c63a2;transition:width .4s}
 .status b{color:var(--ink)}
 .snapnote{background:light-dark(#e8f4ff,#10304f);border-left:5px solid var(--sky);padding:8px 12px;border-radius:6px;font-size:15px;margin:12px 0}
 .err{color:#d33}
@@ -138,6 +139,7 @@ th[aria-sort] button{color:var(--ink)}
 </header>
 <main class="wrap">
  <div id="snapnote" class="snapnote" hidden></div>
+ <div class="loadbox" id="loadbox" hidden><div class="lbh"><b id="lbt">Loading live data…</b><span id="lbeta"></span></div><div class="bar"><i id="lbbar"></i></div><p id="lbsub" class="muted"></p><p class="muted">The free weather service only lets us ask for about 500 locations a minute, so a fresh load of all spots takes 2–3 minutes. Please keep this page open. After that, the data is kept in your browser, so the app opens instantly and refreshes itself in the background.</p></div>
  <p class="status" id="status">Loading forecasts and avalanche bulletins…</p>
  <section><h2 id="pickTitle">Best bets</h2><div class="picks" id="picks"></div></section>
  <section><h2>Map</h2><div class="mapbox"><div id="map" role="region" aria-label="Map of spots coloured by score"></div><p class="muted" id="rtnote" aria-live="polite"></p></div><p class="muted">Dot size shows fresh snow, colour shows the overall score (pale is low, dark blue is high), a pink ring marks a bluebird powder day. The snow overlay (bottom left) shades modelled fresh snow, the next 48 h of snowfall or snow depth on a 0.35° grid (about 27–39 km): it shows where the storms hit, not single slopes. A black ✕ marks an avalanche recorded in the last 30 days (Tirol only for now). Click a dot for details. For tours and backcountry spots, "Show breakdown" or opening a row zooms the map to the summit (red triangle) and draws the ski-tour routes mapped in OpenStreetMap nearby.</p></section>
@@ -563,6 +565,7 @@ async function showRoutes(s){
 }
 function goTo(id){const s=SPOTS.find(s=>s.id===id);st.open=id;if(st.cat!=='all'&&!s.cats.includes(st.cat))st.cat='all';st.limit=9999;render();showRoutes(s);const isT=s.cats.some(k=>k!=='resort');const el=isT?document.getElementById('map'):document.querySelector(`tr.row[data-id="${CSS.escape(id)}"]`);if(el)el.scrollIntoView({block:'center'})}
 // ---------- load ----------
+let bg=false;
 async function load(force){
   $('status').textContent='Loading forecasts and avalanche bulletins…';
   try{
@@ -570,16 +573,28 @@ async function load(force){
       const t=new Date(st.D.t);$('snapnote').hidden=false;$('snapnote').innerHTML=`<b>Snapshot from ${esc(t.toLocaleString('en-GB',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}.</b> This hosted version cannot load live data, so it shows data fetched at that time. The file version on your computer loads live data.`;
       $('reload').hidden=true}
     else{
-      if(!force){try{const c=JSON.parse(localStorage.getItem('gpf-data2')||'null');if(c&&Date.now()-c.t<60*60e3&&c.n===SPOTS.length)st.D=c}catch(e){}}
-      if(!st.D||force){let n=0;const tot=SPOTS.length+2*SPOTS.filter(s=>isTour(s)&&s.src!=='stg').length;
-        const D=await loadAll(SPOTS,(m,k)=>{if(m)$('status').textContent=m;else{n+=k;$('status').textContent=`Loading forecasts… ${Math.round(n/tot*100)}%`}});
-        D.n=SPOTS.length;D.fetched=Date.now();st.D=D;GRID=null;GRIDP=null;
-        try{localStorage.setItem('gpf-data2',JSON.stringify(D))}catch(e){}}
+      let cache=null;try{cache=JSON.parse(localStorage.getItem('gpf-data2')||'null')}catch(e){}
+      const fresh=cache&&Date.now()-cache.t<60*60e3&&cache.n===SPOTS.length;
+      if(cache&&!force&&Date.now()-cache.t<48*36e5){st.D=cache}
+      if(!fresh||force){
+        if(st.D&&!bg){bg=true;setTimeout(()=>load(true),50);}
+        else{
+        const box=$('loadbox'),lbt=$('lbt'),eta=$('lbeta'),bar=$('lbbar'),sub=$('lbsub');box.hidden=false;
+        lbt.textContent=st.D?'Updating to the latest data in the background…':'Loading live data…';
+        if(st.D){lastDay=null;render();drawStations()}
+        let n=0;const tot=SPOTS.length+2*SPOTS.filter(s=>isTour(s)&&s.src!=='stg').length,t0=Date.now();
+        const upd=()=>{const f=n/tot;bar.style.width=Math.round(f*85)+'%';const left=Math.max(0,(tot-n)/520*60+15);eta.textContent=f<1?`${Math.round(f*100)}% · about ${left>90?Math.round(left/60)+' min':Math.round(left/10)*10+' s'} left`:'almost done';};
+        sub.textContent=`Step 1 of 2: snowfall, sunshine, wind and snow depth for ${SPOTS.length} spots`;upd();
+        const D=await loadAll(SPOTS,(m,k)=>{if(m){if(/Pacing/.test(m))sub.textContent=`Step 1 of 2: weather for ${SPOTS.length} spots. Waiting for the weather service's rate limit (${m.match(/\d+ s/)?.[0]||'a few s'})…`;else sub.textContent=m}else{n+=k;upd();sub.textContent=n>=tot?'Step 2 of 2: avalanche bulletins, snow stations and Skitourenguru tour risks…':`Step 1 of 2: weather for ${SPOTS.length} spots (${n} of ${tot} locations)`}});
+        bar.style.width='100%';
+        D.n=SPOTS.length;D.fetched=Date.now();st.D=D;GRID=null;GRIDP=null;bg=false;
+        try{localStorage.setItem('gpf-data2',JSON.stringify(D))}catch(e){}
+        box.hidden=true}}
     }
     st.day=Math.max(PAST,Math.min(st.day,ND-1));
     const today=st.D.dates[PAST],nav=Object.keys(st.D.av);
     $('status').innerHTML=`Data from <b>${esc(new Date(st.D.t).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))}</b>. ${SPOTS.length} spots. Avalanche bulletins: ${nav.length?esc(nav.map(d=>d===today?'today':'tomorrow').join(' and ')):'<span class="err">none loaded</span>'}.`;
-  }catch(e){$('status').innerHTML=`<span class="err">Could not load data (${esc(e.message)}). If you are viewing this inside the Claude app or a file preview, save the file and open it in Edge, Chrome or Firefox. Otherwise check your connection and press Refresh.</span>`}
+  }catch(e){bg=false;$('loadbox').hidden=true;$('status').innerHTML=`<span class="err">Could not load data (${esc(e.message)}). If you are viewing this inside the Claude app or a file preview, save the file and open it in Edge, Chrome or Firefox. Otherwise check your connection and press Refresh.</span>`}
   lastDay=null;render();drawStations();
 }
 document.addEventListener('click',e=>{
